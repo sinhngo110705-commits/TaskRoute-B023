@@ -1,0 +1,1425 @@
+{
+  "name": "TaskRoute_HITL_Callback",
+  "nodes": [
+    {
+      "id": "764b2b63-3e4a-450e-9459-f1136829745d",
+      "name": "Telegram Callback Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "d8638331-19b8-45bb-b23f-76a6bada86e3",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "taskroute-telegram",
+        "authentication": "headerAuth",
+        "responseMode": "onReceived",
+        "options": {}
+      }
+    },
+    {
+      "id": "24fe1087-fb8b-4c6e-b1aa-99ae96fd0471",
+      "name": "Parse Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Why Code: Validate callback_data prefix (p1/p2/rj) & extract approval_id",
+      "notesInFlow": true,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json || {};\nconst update = item.body || item;\nconst cq = update.callback_query || {};\nconst dataStr = String(cq.data || '').trim();\nconst parts = dataStr.split('|');\n\nif (parts.length !== 2 || !['p1', 'p2', 'rj', 'done'].includes(parts[0]) || !parts[1]) {\n  return [];\n}\n\nconst actionMap = {\n  p1: 'APPROVED_P1',\n  p2: 'APPROVED_P2',\n  rj: 'REJECTED'\n};\n\nreturn [{\n  json: {\n    action_code: parts[0],\n    decision_status: actionMap[parts[0]],\n    approval_id: parts[0] === 'done' ? '' : parts[1],\n    task_id: parts[0] === 'done' ? parts[1] : '',\n    callback_query_id: cq.id || '',\n    message_id: cq.message?.message_id || '',\n    chat_id: String(cq.message?.chat?.id || ''),\n    actor_id: String(cq.from?.id || ''),\n    decided_by: cq.from?.username ? ('@' + cq.from.username) : String(cq.from?.first_name || 'Leader'),\n    decided_at: new Date().toISOString(),\n    spreadsheet_id: String($env.GOOGLE_SHEET_ID || '').trim()\n  }\n}];"
+      }
+    },
+    {
+      "id": "f4304166-1bd5-43a4-9bfb-2ed2827b1196",
+      "name": "Read Pending_Approval",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        440,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Pending_Approval"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "4d157477-6526-4062-aab8-ef0a8109d0ac",
+      "name": "Build HITL Actions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ],
+      "notes": "Why Code: Enforce idempotency, choose PA1/PA2 assignee, and unpack ai_payload_json",
+      "notesInFlow": true,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cb = $('Parse Callback').first().json;\nconst reply = (status, answer_text) => [{ json: { status, cb, answer_text } }];\nconst settings = Object.fromEntries($('Read Approval Config').all().map(item => item.json)\n  .filter(row => row.setting_key).map(row => [String(row.setting_key).trim(), row.setting_value]));\nconst leaderChat = String(settings.leader_telegram_chat_id || $env.TELEGRAM_LEADER_CHAT_ID || '').trim();\nconst leaderUser = String($env.TELEGRAM_LEADER_USER_ID || (/^\\d+$/.test(leaderChat) ? leaderChat : '')).trim();\nif (!leaderChat || !leaderUser || cb.chat_id !== leaderChat || cb.actor_id !== leaderUser) {\n  return reply('UNAUTHORIZED', 'Chỉ điều phối viên được phép xử lý thẻ này.');\n}\nfunction escHtml(s) {\n  return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nif (!cb.spreadsheet_id) {\n  return [{\n    json: {\n      status: 'NO_SHEET',\n      cb,\n      answer_text: 'Chưa cấu hình GOOGLE_SHEET_ID trong .env của n8n.'\n    }\n  }];\n}\n\nconst rows = $('Read Pending_Approval').all().map(i => i.json).filter(r => r && r.approval_id);\nconst row = rows.find(r => String(r.approval_id).trim() === cb.approval_id);\n\nif (!row) {\n  return [{\n    json: {\n      status: 'NOT_FOUND',\n      cb,\n      answer_text: 'Không tìm thấy yêu cầu cần duyệt.'\n    }\n  }];\n}\n\nif (String(row.decision_status || '').toUpperCase() !== 'PENDING') {\n  return [{\n    json: {\n      status: 'ALREADY_PROCESSED',\n      cb,\n      answer_text: `Yêu cầu này đã được xử lý.`\n    }\n  }];\n}\n\nlet payload = {};\ntry {\n  payload = JSON.parse(row.ai_payload_json || '{}');\n} catch (e) {\n  payload = {};\n}\n\nconst req = payload.request || { request_id: row.request_id, normalized_deadline: '' };\nconst spreadsheetId = req.spreadsheet_id || cb.spreadsheet_id;\nconst subtasks = Array.isArray(payload.subtasks) && payload.subtasks.length > 0\n  ? payload.subtasks\n  : [{\n      title: row.subtask_title,\n      assignee_id: row.proposed_assignee_id,\n      assignee_level: 'Chuyên viên',\n      estimated_hours: 2,\n      sop_id: 'SOP-GEN',\n      personalized_brief: row.subtask_title\n    }];\n\nif (cb.action_code === 'rj') {\n  return [{\n    json: {\n      status: 'REJECTED',\n      spreadsheet_id: spreadsheetId,\n      cb,\n      request_id: row.request_id,\n      answer_text: 'Đã trả yêu cầu về.',\n      edited_message: `❌ <b>ĐÃ TRẢ VỀ</b>\\n• Đầu việc: ${escHtml(row.subtask_title)}\\n• Người xử lý: ${escHtml(cb.decided_by)}`\n    }\n  }];\n}\n\nif (cb.action_code === 'p2' && !String(row.backup_1_id || '').trim()) {\n  return reply('NO_BACKUP', 'Ca này chưa có phương án thay thế.');\n}\nconst deadline = Date.parse(String(req.normalized_deadline || '') + 'T09:00:00+07:00');\nif (!Number.isFinite(deadline) || deadline <= Date.now()) {\n  return reply('EXPIRED', 'Hạn bàn giao đã qua hoặc chưa hợp lệ. Hãy cập nhật yêu cầu trước khi giao.');\n}\n\nconst boardRows = $('Read Approval Task_Board').all().map(item => item.json);\nconst openStatuses = new Set(['đang làm', 'in progress', 'in_progress', 'open', 'todo']);\nconst boardLoad = new Map();\nconst seenTaskIds = new Set();\nfor (const task of boardRows) {\n  const taskId = String(task.task_id || '').trim();\n  const memberId = String(task.assignee_id || '').trim();\n  const status = String(task.status || '').trim().toLowerCase();\n  if (!taskId || !memberId || seenTaskIds.has(taskId) || !openStatuses.has(status)) continue;\n  seenTaskIds.add(taskId);\n  const load = boardLoad.get(memberId) || { tasks: 0, hours: 0 };\n  load.tasks++;\n  load.hours += Math.max(0, Number(task.estimated_hours) || 0);\n  boardLoad.set(memberId, load);\n}\nconst memberRows = $('Read Approval Members').all().map(item => item.json);\nconst memberById = new Map(memberRows.filter(member => member.member_id).map(member => [String(member.member_id).trim(), member]));\nconst existingById = new Map(boardRows.filter(task => task.task_id).map(task => [String(task.task_id).trim(), task]));\nconst useBackup = cb.action_code === 'p2';\nconst deliveryChannel = String(settings.member_delivery_channel || payload.delivery_channel || $env.DEFAULT_DELIVERY_CHANNEL || 'TELEGRAM').trim().toUpperCase();\nconst assignments = [];\nconst proposedLoad = new Map();\nfor (const [index, st] of subtasks.entries()) {\n  const chosenAssignee = String(index === 0 && useBackup ? row.backup_1_id : st.assignee_id || '').trim();\n  const member = memberById.get(chosenAssignee);\n  if (!member) return reply('UNKNOWN_MEMBER', 'Người nhận ' + chosenAssignee + ' không có trong Members.');\n  const taskId = 'TSK-' + row.request_id + '-' + (index + 1);\n  const existing = existingById.get(taskId);\n  if (existing && String(existing.assignee_id).trim() !== chosenAssignee) {\n    return reply('ASSIGNMENT_CHANGED', 'Một phần công việc đã được ghi với người nhận khác. Kiểm tra Task_Board.');\n  }\n  const estimatedHours = Math.max(0.5, Math.min(40, Number(st.estimated_hours) || 2));\n  if (!existing) {\n    const current = boardLoad.get(chosenAssignee);\n    const base = proposedLoad.get(chosenAssignee) || {\n      tasks: Math.max(Number(member.active_tasks) || 0, current?.tasks || 0),\n      hours: Math.max(Number(member.active_hours) || 0, current?.hours || 0)\n    };\n    const maxTasks = Number(member.max_active_tasks) || Number(settings.max_active_tasks) || 3;\n    const maxHours = Number(member.max_hours_week) || Number(settings.max_hours_week) || 12;\n    const projected = { tasks: base.tasks + 1, hours: base.hours + estimatedHours };\n    if (projected.tasks > maxTasks || projected.hours > maxHours) {\n      return reply('OVER_CAPACITY', chosenAssignee + ' sẽ có ' + projected.tasks + '/' + maxTasks + ' việc, ' +\n        projected.hours + '/' + maxHours + ' giờ. Chọn phương án khác hoặc trả yêu cầu về.');\n    }\n    proposedLoad.set(chosenAssignee, projected);\n  }\n  assignments.push({ st, chosenAssignee, member, taskId, estimatedHours, existing });\n}\n\nconst finalSubtasks = assignments.map(({ st, chosenAssignee, member, taskId, estimatedHours, existing }) => {\n  const privateChat = String(member.telegram_id_anon || '').trim();\n  const telegramChat = /^\\d+$/.test(privateChat) ? privateChat\n    : (settings.team_telegram_chat_id || payload.team_telegram_chat_id || $env.TELEGRAM_TEAM_CHAT_ID || '');\n  const assigneeLevel = String(member.level || 'CTV mới');\n  const assigneeName = String(member.display_name_anon || '').trim() || 'Chưa có tên';\n  const brief = chosenAssignee === String(st.assignee_id || '').trim()\n    ? String(st.personalized_brief || st.title)\n    : [st.title, st.required_skill && 'Kỹ năng: ' + st.required_skill, 'Xem Hướng dẫn nghiệp vụ hoặc xác nhận tiêu chí bàn giao với người điều phối.'].filter(Boolean).join('\\n');\n\n  const notifyHtml = [\n    `✅ <b>GIAO VIỆC SAU DUYỆT</b>`,\n    `• Đầu việc: <b>${escHtml(st.title)}</b>`,\n    `• Người nhận: <b>${escHtml(assigneeName)}</b>`,\n    `• Hạn chót: <b>${escHtml(req.normalized_deadline || 'Theo phiếu')}</b>`,\n    '',\n    escHtml(brief)\n  ].join('\\n');\n\n  const notifyPlain = [\n    `✅ GIAO VIỆC SAU DUYỆT`,\n    `• Đầu việc: ${st.title}`,\n    `• Người nhận: ${assigneeName}`,\n    `• Hạn chót: ${req.normalized_deadline || 'Theo phiếu'}`,\n    '',\n    brief\n  ].join('\\n');\n\n  return {\n    task_row: existing || {\n      task_id: taskId,\n      request_id: row.request_id,\n      subtask_title: st.title,\n      assignee_id: chosenAssignee,\n      assignee_level: assigneeLevel,\n      estimated_hours: estimatedHours,\n      deadline: req.normalized_deadline || '',\n      status: 'Đang làm',\n      sop_id: st.sop_id || 'SOP-GEN',\n      lane: 'YELLOW_APPROVED',\n      assigned_at: cb.decided_at,\n      personalized_brief: brief\n    },\n    delivery_channel: deliveryChannel,\n    telegram_chat_id: telegramChat,\n    assignee_email: String(member.email_anon || '').trim(),\n    discord_webhook_url: payload.discord_webhook_url || '',\n    notify_subject: `[TaskRoute - Đã duyệt] Giao việc: ${st.title}`,\n    notify_html: notifyHtml,\n    notify_text: notifyPlain\n  };\n});\n\nconst chosenList = finalSubtasks.map(x => memberById.get(x.task_row.assignee_id)?.display_name_anon || 'Chưa có tên').join(', ');\nreturn finalSubtasks.map(item => ({\n  json: {\n    status: 'APPROVED',\n    spreadsheet_id: spreadsheetId,\n    cb,\n    request_id: row.request_id,\n    chosen_assignee: item.task_row.assignee_id,\n    answer_text: `Đã duyệt giao cho ${chosenList}!`,\n    edited_message: `✅ <b>ĐÃ DUYỆT (${cb.action_code === 'p2' ? 'PA 2' : 'PA 1'})</b>\\n• Đầu việc: ${escHtml(row.subtask_title)}\\n• Giao cho: <b>${escHtml(chosenList)}</b>\\n• Duyệt bởi: ${escHtml(cb.decided_by)}`,\n    ...item\n  }\n}));"
+      }
+    },
+    {
+      "id": "62ad3ae1-b6c0-40e6-b5c0-eb22dfd7e04c",
+      "name": "Switch HITL Status",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        1760,
+        300
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "outputKey": "APPROVED",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "APPROVED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "REJECTED",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "REJECTED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "NOOP"
+        }
+      }
+    },
+    {
+      "id": "7a0110c6-2d62-49e4-9175-f08cad35cc0e",
+      "name": "Answer Callback (Noop/Dup)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2020,
+        560
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $json.cb.callback_query_id }}",
+        "additionalFields": {
+          "text": "={{ $json.answer_text }}",
+          "show_alert": true
+        }
+      }
+    },
+    {
+      "id": "285fc87c-5a5a-4b57-ae04-bc4930633396",
+      "name": "Update Pending (Approved)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2240,
+        140
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Build HITL Actions').first().json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Pending_Approval"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "approval_id": "={{ $('Build HITL Actions').first().json.cb.approval_id }}",
+            "decision_status": "={{ $('Build HITL Actions').first().json.cb.decision_status }}",
+            "decided_by": "={{ $('Build HITL Actions').first().json.cb.decided_by }}",
+            "decided_at": "={{ $('Build HITL Actions').first().json.cb.decided_at }}"
+          },
+          "matchingColumns": [
+            "approval_id"
+          ],
+          "schema": [
+            {
+              "id": "approval_id",
+              "displayName": "approval_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decision_status",
+              "displayName": "decision_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decided_by",
+              "displayName": "decided_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decided_at",
+              "displayName": "decided_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "a233dfac-de8b-4826-8ebf-8d2ff07aca15",
+      "name": "Append Task_Board (HITL)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2020,
+        140
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Task_Board"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task_id": "={{ $json.task_row.task_id }}",
+            "request_id": "={{ $json.task_row.request_id }}",
+            "subtask_title": "={{ $json.task_row.subtask_title }}",
+            "assignee_id": "={{ $json.task_row.assignee_id }}",
+            "assignee_level": "={{ $json.task_row.assignee_level }}",
+            "estimated_hours": "={{ $json.task_row.estimated_hours }}",
+            "deadline": "={{ $json.task_row.deadline }}",
+            "status": "={{ $json.task_row.status }}",
+            "sop_id": "={{ $json.task_row.sop_id }}",
+            "lane": "={{ $json.task_row.lane }}",
+            "assigned_at": "={{ $json.task_row.assigned_at }}",
+            "personalized_brief": "={{ $json.task_row.personalized_brief }}"
+          },
+          "matchingColumns": [
+            "task_id"
+          ],
+          "schema": [
+            {
+              "id": "task_id",
+              "displayName": "task_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "subtask_title",
+              "displayName": "subtask_title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "assignee_id",
+              "displayName": "assignee_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "assignee_level",
+              "displayName": "assignee_level",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "estimated_hours",
+              "displayName": "estimated_hours",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "deadline",
+              "displayName": "deadline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sop_id",
+              "displayName": "sop_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane",
+              "displayName": "lane",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "assigned_at",
+              "displayName": "assigned_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "personalized_brief",
+              "displayName": "personalized_brief",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "c5a100b3-1676-4f86-b74c-6e477d260bcd",
+      "name": "Switch HITL Member Delivery",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        2680,
+        140
+      ],
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "outputKey": "TELEGRAM",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Restore Approved Deliveries').item.json.delivery_channel }}",
+                    "rightValue": "TELEGRAM",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "EMAIL",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Restore Approved Deliveries').item.json.delivery_channel }}",
+                    "rightValue": "EMAIL",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "outputKey": "DISCORD",
+              "renameOutput": true,
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Restore Approved Deliveries').item.json.delivery_channel }}",
+                    "rightValue": "DISCORD",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "SHEET_ONLY"
+        }
+      }
+    },
+    {
+      "id": "3a35667c-b3d2-4c35-97b7-102f2737e1d5",
+      "name": "Telegram Notify Member (HITL)",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2920,
+        -20
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "sendMessage",
+        "chatId": "={{ $('Restore Approved Deliveries').item.json.telegram_chat_id }}",
+        "text": "={{ $('Restore Approved Deliveries').item.json.notify_html }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        },
+        "replyMarkup": "={{ /^\\d+$/.test(String($('Restore Approved Deliveries').item.json.telegram_chat_id || '')) && /^TSK-[A-Za-z0-9_-]{1,55}$/.test($('Restore Approved Deliveries').item.json.task_row.task_id) ? 'inlineKeyboard' : 'none' }}",
+        "inlineKeyboard": {
+          "rows": [
+            {
+              "row": {
+                "buttons": [
+                  {
+                    "text": "Hoàn thành",
+                    "additionalFields": {
+                      "callback_data": "={{ 'done|' + $('Restore Approved Deliveries').item.json.task_row.task_id }}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "966fc652-d96c-4752-b510-ce995019069d",
+      "name": "Email Notify Member (HITL)",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        2920,
+        100
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "email",
+        "operation": "send",
+        "fromEmail": "={{ $env.TASKROUTE_FROM_EMAIL || 'taskroute@localhost.local' }}",
+        "toEmail": "={{ $('Restore Approved Deliveries').item.json.assignee_email }}",
+        "subject": "={{ $('Restore Approved Deliveries').item.json.notify_subject }}",
+        "emailFormat": "text",
+        "text": "={{ $('Restore Approved Deliveries').item.json.notify_text }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "b09d9682-a0c6-4017-857c-76ee464c4f96",
+      "name": "Discord Notify Member (HITL)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        2920,
+        220
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Restore Approved Deliveries').item.json.discord_webhook_url }}",
+        "authentication": "none",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $('Restore Approved Deliveries').item.json.notify_text }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "e0c8d73a-3883-46f4-9999-ca4b35eda408",
+      "name": "Update Inbox (HITL Done)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        3180,
+        140
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Build HITL Actions').first().json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Requests_Inbox"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_id": "={{ $('Build HITL Actions').first().json.request_id }}",
+            "sync_status": "DONE_HITL",
+            "lane_result": "YELLOW"
+          },
+          "matchingColumns": [
+            "request_id"
+          ],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sync_status",
+              "displayName": "sync_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane_result",
+              "displayName": "lane_result",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "2eefe7a0-d8a5-4a46-a1df-81fc4d5e5b10",
+      "name": "Update Pending (Rejected)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2020,
+        360
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Pending_Approval"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "approval_id": "={{ $json.cb.approval_id }}",
+            "decision_status": "REJECTED",
+            "decided_by": "={{ $json.cb.decided_by }}",
+            "decided_at": "={{ $json.cb.decided_at }}"
+          },
+          "matchingColumns": [
+            "approval_id"
+          ],
+          "schema": [
+            {
+              "id": "approval_id",
+              "displayName": "approval_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decision_status",
+              "displayName": "decision_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decided_by",
+              "displayName": "decided_by",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "decided_at",
+              "displayName": "decided_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "55bab0e0-9b95-4e5c-b80f-399e47241fea",
+      "name": "Update Inbox (Rejected)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        2240,
+        360
+      ],
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Switch HITL Status').item.json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Requests_Inbox"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "request_id": "={{ $('Switch HITL Status').item.json.request_id }}",
+            "sync_status": "RETURNED_HITL",
+            "lane_result": "YELLOW"
+          },
+          "matchingColumns": [
+            "request_id"
+          ],
+          "schema": [
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "sync_status",
+              "displayName": "sync_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "lane_result",
+              "displayName": "lane_result",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "9b2bac58-0490-421c-87e4-b885e6fa179f",
+      "name": "Edit Telegram Card Result",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3420,
+        260
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "message",
+        "operation": "editMessageText",
+        "messageType": "message",
+        "chatId": "={{ $('Parse Callback').first().json.chat_id }}",
+        "messageId": "={{ $('Parse Callback').first().json.message_id }}",
+        "text": "={{ $('Build HITL Actions').first().json.edited_message }}",
+        "replyMarkup": "none",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      }
+    },
+    {
+      "id": "ac371c31-581f-4bee-b363-40988a8488b2",
+      "name": "Answer Callback Query",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        3640,
+        260
+      ],
+      "executeOnce": true,
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Parse Callback').first().json.callback_query_id }}",
+        "additionalFields": {
+          "text": "={{ $('Build HITL Actions').first().json.answer_text }}"
+        }
+      }
+    },
+    {
+      "id": "90d4bb73-fa5a-485c-8a60-42c287a6f500",
+      "name": "Read Approval Config",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        660,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Parse Callback').first().json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Config_Settings"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6a0ef34a-e7e4-4c0e-a7b6-d2b03903a1f3",
+      "name": "Read Approval Members",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        880,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Parse Callback').first().json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Members"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "cd8935e8-d5e6-404c-8f69-707b8d9e80c7",
+      "name": "Read Approval Task_Board",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1100,
+        300
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Parse Callback').first().json.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Task_Board"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "0f0bd909-a3b0-4dd8-843f-cedf50570274",
+      "name": "Restore Approved Deliveries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2460,
+        140
+      ],
+      "notes": "Why Code: Restore every approved subtask after the single-row approval update.",
+      "notesInFlow": true,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $('Build HITL Actions').all().map(item => ({ json: item.json }));"
+      }
+    },
+    {
+      "id": "5343062a-bc9a-49c1-a7f7-1c8f00c7e1d7",
+      "name": "IF Member Completion",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1310,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $('Parse Callback').first().json.action_code === 'done' }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "cbe6a559-946e-446b-8268-f3a6a8857380",
+      "name": "Build Member Completion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        760
+      ],
+      "notes": "Why Code: Match the private Telegram sender to the current Task_Board assignee and validate the status transition.",
+      "notesInFlow": true,
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cb = $('Parse Callback').first().json;\nconst reply = (can_complete, answer_text) => [{json: {cb, can_complete, answer_text}}];\nif (!cb.actor_id || cb.chat_id !== cb.actor_id || !/^TSK-[\\w-]{1,56}$/.test(cb.task_id)) {\n  return reply(false, 'Hãy mở tin giao việc trong chat riêng với bot.');\n}\nconst tasks = $('Read Approval Task_Board').all().map(item => item.json).filter(item => String(item.task_id || '') === cb.task_id);\nconst task = tasks.length === 1 ? tasks[0] : null;\nconst members = $('Read Approval Members').all().map(item => item.json);\nconst assigned = members.find(member => String(member.member_id || '').trim() === String(task?.assignee_id || '').trim());\nif (!task || !assigned || String(assigned.telegram_id_anon || '').trim() !== cb.actor_id) {\n  return reply(false, 'Bạn chỉ có thể cập nhật đầu việc được giao cho mình.');\n}\nconst status = String(task.status || '').trim().toLowerCase();\nif (status === 'hoàn thành') return reply(false, 'Đầu việc đã hoàn thành.');\nif (!['đang làm', 'in progress', 'in_progress', 'open', 'todo'].includes(status)) {\n  return reply(false, 'Đầu việc này đang ở trạng thái không thể hoàn thành.');\n}\nreturn reply(true, 'TaskRoute đã đánh dấu hoàn thành.');"
+      }
+    },
+    {
+      "id": "4d9cc57e-e87e-412a-b887-8ddc1d425868",
+      "name": "IF Can Complete Task",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1760,
+        760
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.can_complete }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "19dd86e9-71d3-41cd-b7e9-7f46886a1564",
+      "name": "Update Task Completed",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1980,
+        740
+      ],
+      "executeOnce": true,
+      "parameters": {
+        "authentication": "oAuth2",
+        "resource": "sheet",
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.cb.spreadsheet_id }}"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Task_Board"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "task_id": "={{ $json.cb.task_id }}",
+            "status": "Hoàn thành"
+          },
+          "matchingColumns": [
+            "task_id"
+          ],
+          "schema": [
+            {
+              "id": "task_id",
+              "displayName": "task_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      }
+    },
+    {
+      "id": "790ea700-b9a6-431d-8662-614e269e0358",
+      "name": "Answer Member Completion",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2220,
+        800
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $('Build Member Completion').first().json.cb.callback_query_id }}",
+        "additionalFields": {
+          "text": "={{ $('Build Member Completion').first().json.answer_text }}",
+          "show_alert": true
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Callback Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Callback": {
+      "main": [
+        [
+          {
+            "node": "Read Pending_Approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Pending_Approval": {
+      "main": [
+        [
+          {
+            "node": "Read Approval Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build HITL Actions": {
+      "main": [
+        [
+          {
+            "node": "Switch HITL Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch HITL Status": {
+      "main": [
+        [
+          {
+            "node": "Append Task_Board (HITL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Pending (Rejected)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Callback (Noop/Dup)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Pending (Approved)": {
+      "main": [
+        [
+          {
+            "node": "Restore Approved Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append Task_Board (HITL)": {
+      "main": [
+        [
+          {
+            "node": "Update Pending (Approved)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch HITL Member Delivery": {
+      "main": [
+        [
+          {
+            "node": "Telegram Notify Member (HITL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email Notify Member (HITL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Discord Notify Member (HITL)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Inbox (HITL Done)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Telegram Notify Member (HITL)": {
+      "main": [
+        [
+          {
+            "node": "Update Inbox (HITL Done)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Notify Member (HITL)": {
+      "main": [
+        [
+          {
+            "node": "Update Inbox (HITL Done)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Discord Notify Member (HITL)": {
+      "main": [
+        [
+          {
+            "node": "Update Inbox (HITL Done)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Inbox (HITL Done)": {
+      "main": [
+        [
+          {
+            "node": "Edit Telegram Card Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Pending (Rejected)": {
+      "main": [
+        [
+          {
+            "node": "Update Inbox (Rejected)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Inbox (Rejected)": {
+      "main": [
+        [
+          {
+            "node": "Edit Telegram Card Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Telegram Card Result": {
+      "main": [
+        [
+          {
+            "node": "Answer Callback Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Approval Config": {
+      "main": [
+        [
+          {
+            "node": "Read Approval Members",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Approval Members": {
+      "main": [
+        [
+          {
+            "node": "Read Approval Task_Board",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Approval Task_Board": {
+      "main": [
+        [
+          {
+            "node": "IF Member Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Approved Deliveries": {
+      "main": [
+        [
+          {
+            "node": "Switch HITL Member Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Member Completion": {
+      "main": [
+        [
+          {
+            "node": "Build Member Completion",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build HITL Actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Member Completion": {
+      "main": [
+        [
+          {
+            "node": "IF Can Complete Task",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Can Complete Task": {
+      "main": [
+        [
+          {
+            "node": "Update Task Completed",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Answer Member Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Task Completed": {
+      "main": [
+        [
+          {
+            "node": "Answer Member Completion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Ho_Chi_Minh",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "active": false,
+  "tags": []
+}

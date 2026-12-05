@@ -1,0 +1,33 @@
+services:
+  n8n:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: taskroute-n8n:local
+    container_name: taskroute-n8n
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5679}:5678"
+    env_file:
+      - ../.env
+    environment:
+      - N8N_PORT=5678
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168
+      - TZ=Asia/Ho_Chi_Minh
+      - N8N_CONCURRENCY_PRODUCTION_LIMIT=1
+    volumes:
+      - ../n8n_data:/home/node/.n8n
+      - ../config:/data/taskroute_config:ro
+
+  # Tùy chọn mở tunnel HTTPS miễn phí để Google Apps Script & Telegram Callback gọi về local n8n.
+  # Chạy kèm khi cần demo: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: taskroute-tunnel
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://n8n:5678
+    depends_on:
+      - n8n

@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskRoute — Trang Cài đặt</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.45; }
+    .header { margin-bottom: 14px; }
+    .header h2 { margin: 0 0 4px; font-size: 18px; }
+    .header p { margin: 0; color: var(--muted); font-size: 12px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+    .card-title { font-weight: 700; font-size: 13px; margin: 0 0 10px; color: #1e293b; text-transform: uppercase; letter-spacing: 0.03em; }
+    .preset-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .preset-btn {
+      border: 1px solid var(--border); background: #f8fafc; border-radius: 8px; padding: 9px 10px;
+      cursor: pointer; text-align: left; transition: all 0.15s ease;
+    }
+    .preset-btn:hover { border-color: var(--primary); background: #eff6ff; }
+    .preset-btn.active { border-color: var(--primary); background: #dbeafe; box-shadow: inset 0 0 0 1px var(--primary); }
+    .preset-btn strong { display: block; font-size: 12.5px; color: var(--text); }
+    .preset-btn span { font-size: 11px; color: var(--muted); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    label { display: block; font-weight: 600; font-size: 12px; margin-bottom: 4px; color: #334155; }
+    input, textarea, select {
+      width: 100%; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 6px;
+      font-size: 12.5px; background: #fff; color: var(--text);
+    }
+    input:focus, textarea:focus, select:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 2px rgba(37,99,235,0.15); }
+    textarea { resize: vertical; min-height: 54px; }
+    .hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
+    .footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; }
+    .btn {
+      border: none; border-radius: 7px; padding: 9px 16px; font-weight: 600; font-size: 13px; cursor: pointer;
+    }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-hover); }
+    .btn-primary:disabled { opacity: 0.6; cursor: wait; }
+    .btn-ghost { background: #e2e8f0; color: #1e293b; }
+    .status { font-size: 12px; padding: 6px 10px; border-radius: 6px; display: none; }
+    .status.ok { display: inline-block; background: var(--ok-bg); color: var(--ok); }
+    .status.warn { display: inline-block; background: var(--warn-bg); color: var(--warn); }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h2>⚙️ TaskRoute — Cài đặt & Tùy biến cho mọi ngành</h2>
+    <p>Chỉnh trực quan không cần sửa code hay file JSON. Thay đổi có hiệu lực ngay ở lần chạy tiếp theo.</p>
+  </div>
+
+  <div class="card">
+    <div class="card-title">1. Chọn nhanh Mẫu ngành (1-Click Preset)</div>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" data-preset="club_events" onclick="applyPreset('club_events')">
+        <strong>🎓 CLB &amp; Sự kiện</strong>
+        <span>Đoàn - Hội, Ban tổ chức</span>
+      </button>
+      <button type="button" class="preset-btn" data-preset="marketing_team" onclick="applyPreset('marketing_team')">
+        <strong>📣 Team Marketing</strong>
+        <span>Content, Thiết kế, Ads</span>
+      </button>
+      <button type="button" class="preset-btn" data-preset="hr_admin" onclick="applyPreset('hr_admin')">
+        <strong>🗂️ Nhân sự &amp; Hành chính</strong>
+        <span>HR, Onboarding, Văn phòng</span>
+      </button>
+    </div>
+  </div>
+
+  <form id="settingsForm" onsubmit="handleSave(event)">
+    <div class="card">
+      <div class="card-title">2. Ngữ cảnh tổ chức &amp; Quy chuẩn AI</div>
+      <input type="hidden" id="preset_id" value="club_events" />
+      <div style="margin-bottom: 8px;">
+        <label for="org_name">Tên tổ chức / Phòng ban</label>
+        <input id="org_name" type="text" required />
+      </div>
+      <div>
+        <label for="org_context">Mô tả lĩnh vực hoạt động (AI dùng thông tin này để hiểu chuyên môn)</label>
+        <textarea id="org_context" rows="2"></textarea>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">3. Luật vận hành &amp; Kiểm duyệt Làn Vàng (HITL)</div>
+      <div class="grid-4" style="margin-bottom: 10px;">
+        <div>
+          <label for="max_active_tasks">Max việc / người</label>
+          <input id="max_active_tasks" type="number" min="1" max="20" step="1" required />
+        </div>
+        <div>
+          <label for="max_hours_week">Max giờ / tuần</label>
+          <input id="max_hours_week" type="number" min="1" max="80" step="0.5" required />
+        </div>
+        <div>
+          <label for="urgent_hours_threshold">Việc gấp (&lt; giờ)</label>
+          <input id="urgent_hours_threshold" type="number" min="1" max="168" step="1" required />
+        </div>
+        <div>
+          <label for="confidence_threshold">Độ tin cậy AI</label>
+          <input id="confidence_threshold" type="number" min="0.1" max="0.99" step="0.05" required />
+        </div>
+      </div>
+      <div>
+        <label for="sensitive_keywords">Từ khóa nhạy cảm buộc Leader duyệt (cách nhau dấu phẩy)</label>
+        <input id="sensitive_keywords" type="text" placeholder="ngân sách, hợp đồng, khách mời VIP..." />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">4. Kênh điều phối Leader (Telegram) &amp; Giao việc Thành viên</div>
+      <div class="grid-2" style="margin-bottom: 8px;">
+        <div>
+          <label for="leader_telegram_chat_id">Telegram Chat ID của Leader (duyệt &amp; cảnh báo)</label>
+          <input id="leader_telegram_chat_id" type="text" placeholder="VD: 123456789 (để trống nếu dùng .env)" />
+        </div>
+        <div>
+          <label for="member_delivery_channel">Kênh gửi thông báo việc cho Thành viên</label>
+          <select id="member_delivery_channel" onchange="toggleChannelFields()">
+            <option value="TELEGRAM">Telegram (Nhóm hoặc DM)</option>
+            <option value="EMAIL">Email (Gmail / SMTP)</option>
+            <option value="DISCORD">Discord Webhook (Tùy chọn)</option>
+            <option value="SHEET_ONLY">Chỉ ghi Task_Board trên Sheet</option>
+          </select>
+        </div>
+      </div>
+      <div id="wrap_team_tg" class="grid-2" style="margin-bottom: 8px;">
+        <div>
+          <label for="team_telegram_chat_id">Telegram Chat ID nhóm nhận việc (nếu dùng chung)</label>
+          <input id="team_telegram_chat_id" type="text" placeholder="VD: -100... (trống = gửi theo telegram_id_anon)" />
+        </div>
+        <div>
+          <label for="primary_model">Model Gemini chính</label>
+          <input id="primary_model" type="text" value="gemini-3.5-flash-lite" />
+        </div>
+      </div>
+      <div id="wrap_discord" class="hidden" style="margin-bottom: 8px;">
+        <label for="discord_webhook_url">Discord Webhook URL</label>
+        <input id="discord_webhook_url" type="url" placeholder="https://discord.com/api/webhooks/..." />
+      </div>
+      <div class="grid-2">
+        <div>
+          <label for="webhookUrl">n8n Webhook URL (Tự động kết nối)</label>
+          <input id="webhookUrl" type="url" placeholder="https://.../webhook/taskroute-ingest" />
+        </div>
+        <div>
+          <label for="webhookSecret">Webhook Secret mới (để trống nếu giữ nguyên)</label>
+          <input id="webhookSecret" type="password" placeholder="••••••••••••" />
+          <div id="secretHint" class="hint"></div>
+        </div>
+      </div>
+      <input type="hidden" id="dedupe_window_hours" value="24" />
+      <input type="hidden" id="fallback_model" value="gemini-3.1-flash-lite" />
+      <input type="hidden" id="level_guidelines_json" value="" />
+    </div>
+
+    <div class="footer">
+      <div id="statusBox" class="status"></div>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" class="btn btn-ghost" onclick="google.script.host.close()">Đóng</button>
+        <button id="saveBtn" type="submit" class="btn btn-primary">💾 Lưu cài đặt</button>
+      </div>
+    </div>
+  </form>
+
+  <script>
+    let PRESETS = {};
+
+    window.onload = function () {
+      google.script.run
+        .withSuccessHandler((data) => {
+          PRESETS = data.presets || {};
+          const s = data.settings || {};
+          setVal('preset_id', s.preset_id || 'club_events');
+          setVal('org_name', s.org_name || '');
+          setVal('org_context', s.org_context || '');
+          setVal('max_active_tasks', s.max_active_tasks || 3);
+          setVal('max_hours_week', s.max_hours_week || 12);
+          setVal('urgent_hours_threshold', s.urgent_hours_threshold || 24);
+          setVal('confidence_threshold', s.confidence_threshold || 0.75);
+          setVal('dedupe_window_hours', s.dedupe_window_hours || 24);
+          setVal('sensitive_keywords', s.sensitive_keywords || '');
+          setVal('leader_telegram_chat_id', s.leader_telegram_chat_id || '');
+          setVal('member_delivery_channel', s.member_delivery_channel || 'TELEGRAM');
+          setVal('team_telegram_chat_id', s.team_telegram_chat_id || '');
+          setVal('discord_webhook_url', s.discord_webhook_url || '');
+          setVal('primary_model', s.primary_model || 'gemini-3.5-flash-lite');
+          setVal('fallback_model', s.fallback_model || 'gemini-3.1-flash-lite');
+          setVal('level_guidelines_json', s.level_guidelines_json || '');
+          setVal('webhookUrl', data.webhookUrl || '');
+          document.getElementById('secretHint').textContent = data.hasWebhookSecret
+            ? 'Đã có Secret được lưu an toàn.'
+            : 'Chưa đặt Secret (tùy chọn bảo vệ webhook).';
+          highlightPreset(s.preset_id || 'club_events');
+          toggleChannelFields();
+        })
+        .withFailureHandler((err) => showStatus('Không tải được cấu hình: ' + err.message, 'warn'))
+        .getSettingsPayload();
+    };
+
+    function setVal(id, v) {
+      const el = document.getElementById(id);
+      if (el) el.value = v !== undefined && v !== null ? v : '';
+    }
+
+    function highlightPreset(id) {
+      document.querySelectorAll('.preset-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.preset === id);
+      });
+    }
+
+    function applyPreset(id) {
+      const p = PRESETS[id];
+      if (!p) return;
+      setVal('preset_id', p.preset_id);
+      setVal('org_name', p.org_name);
+      setVal('org_context', p.org_context);
+      setVal('max_active_tasks', p.max_active_tasks);
+      setVal('max_hours_week', p.max_hours_week);
+      setVal('urgent_hours_threshold', p.urgent_hours_threshold);
+      setVal('confidence_threshold', p.confidence_threshold);
+      setVal('dedupe_window_hours', p.dedupe_window_hours);
+      setVal('sensitive_keywords', p.sensitive_keywords);
+      setVal('level_guidelines_json', p.level_guidelines_json);
+      highlightPreset(id);
+      showStatus('Đã nạp mẫu ngành "' + p.org_name + '". Nhớ bấm Lưu cài đặt!', 'ok');
+    }
+
+    function toggleChannelFields() {
+      const ch = document.getElementById('member_delivery_channel').value;
+      document.getElementById('wrap_discord').classList.toggle('hidden', ch !== 'DISCORD');
+    }
+
+    function handleSave(e) {
+      e.preventDefault();
+      const btn = document.getElementById('saveBtn');
+      btn.disabled = true;
+      const payload = {
+        preset_id: document.getElementById('preset_id').value,
+        org_name: document.getElementById('org_name').value,
+        org_context: document.getElementById('org_context').value,
+        max_active_tasks: document.getElementById('max_active_tasks').value,
+        max_hours_week: document.getElementById('max_hours_week').value,
+        urgent_hours_threshold: document.getElementById('urgent_hours_threshold').value,
+        confidence_threshold: document.getElementById('confidence_threshold').value,
+        dedupe_window_hours: document.getElementById('dedupe_window_hours').value,
+        sensitive_keywords: document.getElementById('sensitive_keywords').value,
+        leader_telegram_chat_id: document.getElementById('leader_telegram_chat_id').value,
+        member_delivery_channel: document.getElementById('member_delivery_channel').value,
+        team_telegram_chat_id: document.getElementById('team_telegram_chat_id').value,
+        discord_webhook_url: document.getElementById('discord_webhook_url').value,
+        primary_model: document.getElementById('primary_model').value,
+        fallback_model: document.getElementById('fallback_model').value,
+        level_guidelines_json: document.getElementById('level_guidelines_json').value,
+        webhookUrl: document.getElementById('webhookUrl').value,
+        webhookSecret: document.getElementById('webhookSecret').value,
+      };
+      google.script.run
+        .withSuccessHandler((res) => {
+          btn.disabled = false;
+          showStatus('✅ Đã lưu cấu hình thành công (' + res.savedAt + ')', 'ok');
+        })
+        .withFailureHandler((err) => {
+          btn.disabled = false;
+          showStatus('❌ Lỗi lưu: ' + err.message, 'warn');
+        })
+        .saveSettingsFromUI(payload);
+    }
+
+    function showStatus(msg, type) {
+      const box = document.getElementById('statusBox');
+      box.textContent = msg;
+      box.className = 'status ' + type;
+    }
+  </script>
+</body>
+</html>

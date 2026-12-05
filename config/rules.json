@@ -1,0 +1,69 @@
+{
+  "version": "1.1.0",
+  "product_name": "TaskRoute",
+  "timezone": "Asia/Ho_Chi_Minh",
+  "organization_profile": {
+    "preset_id": "club_events",
+    "org_name": "Ban Tổ chức Sự kiện & Truyền thông (CLB / Đoàn - Hội)",
+    "org_context": "Đơn vị tổ chức sự kiện và truyền thông sinh viên quy mô 5-20 người. Tiếp nhận yêu cầu hằng ngày từ nhiều ban/thành viên và điều phối đúng người, đúng tải, đúng hướng dẫn SOP.",
+    "level_guidelines": {
+      "CTV mới": "Viết chi tiết gồm [Checklist từng bước từ SOP] + [Template/Tài liệu tham khảo] + [3 lỗi thường gặp cần tránh] + [Mốc báo cáo tiến độ].",
+      "Chuyên viên": "Viết rõ mục tiêu đầu ra, các bước trọng tâm cần lưu ý và tiêu chuẩn bàn giao.",
+      "Trưởng nhóm": "Viết súc tích theo dạng Brief điều hành: Mục tiêu, KPI nghiệm thu và các điểm cần kiểm soát."
+    }
+  },
+  "workload_limits": {
+    "max_active_tasks": 3,
+    "max_hours_week": 12
+  },
+  "ai_routing": {
+    "provider": "google_gemini_direct",
+    "primary_model": "gemini-3.5-flash-lite",
+    "fallback_model": "gemini-3.1-flash-lite",
+    "confidence_threshold": 0.75,
+    "max_subtasks_per_request": 5,
+    "timeout_ms": 25000
+  },
+  "validation": {
+    "required_fields": [
+      "requester_anon",
+      "raw_request",
+      "deadline"
+    ],
+    "min_request_length": 12,
+    "dedupe_window_hours": 24,
+    "reject_past_deadlines": true,
+    "accepted_date_formats": [
+      "YYYY-MM-DD",
+      "DD/MM/YYYY"
+    ]
+  },
+  "hitl_triggers": {
+    "urgent_hours_threshold": 24,
+    "sensitive_keywords": [
+      "ngân sách",
+      "tài trợ",
+      "hợp đồng",
+      "lãnh đạo",
+      "khách mời VIP",
+      "chi phí lớn",
+      "ký duyệt",
+      "khiếu nại",
+      "pháp lý"
+    ],
+    "require_approval_on_overload": true,
+    "require_approval_on_low_confidence": true,
+    "top_candidates_count": 2
+  },
+  "notifications": {
+    "leader_channel": "TELEGRAM",
+    "member_delivery_channel": "TELEGRAM",
+    "notify_red_to_leader": true,
+    "discord_webhook_url": ""
+  },
+  "lanes": {
+    "GREEN": "Đủ dữ liệu, không trùng, người phù hợp còn slot tải, không gấp <24h, không chứa cờ rủi ro -> Tự ghi Task_Board & gửi thông báo theo kênh đã chọn",
+    "YELLOW": "Nhân sự phù hợp quá tải hoặc việc gấp <24h hoặc chứa từ khóa nhạy cảm hoặc confidence < 0.75 -> Gửi Telegram HITL duy nhất cho Leader duyệt",
+    "RED": "Thiếu trường bắt buộc, sai định dạng ngày, ngày quá khứ, văn bản rác, trùng lặp 24h hoặc phát hiện prompt injection -> Cách ly Error_Log & báo Leader"
+  }
+}

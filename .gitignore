@@ -1,0 +1,9 @@
+.env
+.env.*
+n8n_data/
+node_modules/
+*.secret.*
+*credentials*.json
+*token*.json
+.DS_Store
+Thumbs.db
